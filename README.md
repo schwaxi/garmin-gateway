@@ -43,7 +43,8 @@ garmin-gateway ─────┤
 
 Die Clients (garmin-renamer, tanita, openathlete-bulk-editor) müssen im selben Docker-Netz `garmin-net` hängen und
 bekommen `GARMIN_GATEWAY_URL=http://garmin-gateway:8080`, `GARMIN_GATEWAY_TOKEN=<GATEWAY_TOKEN>` und
-`GARMIN_ACCOUNT=default`.
+`GARMIN_ACCOUNT=default`. Eine Schritt-für-Schritt-Anleitung für die Umstellung bestehender Installationen
+(inkl. Übernahme der Garmin-Anmeldung und des Personal-API-Keys) steht in [docs/umstellung.md](docs/umstellung.md).
 
 ## Konten und Zugangsdaten
 
