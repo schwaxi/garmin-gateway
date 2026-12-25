@@ -1,0 +1,24 @@
+services:
+  garmin-gateway:
+    image: ghcr.io/schwaxi/garmin-gateway:latest
+    container_name: garmin-gateway
+    restart: unless-stopped
+    ports:
+      - "${GATEWAY_PORT:-8097}:8080"
+    environment:
+      - TZ=Europe/Vienna
+      # Gemeinsames Geheimnis für alle Clients (Bearer-Token). In .env neben dieser Datei setzen.
+      - GATEWAY_TOKEN=${GATEWAY_TOKEN:?GATEWAY_TOKEN in .env setzen}
+      # Konten (kommagetrennt); weitere Konten entstehen automatisch bei Bedarf.
+      - ACCOUNTS=${ACCOUNTS:-default}
+    volumes:
+      - /mnt/user/appdata/garmin-gateway:/data
+    labels:
+      net.unraid.docker.webui: "http://[IP]:[PORT:8080]/"
+      net.unraid.docker.icon: "https://raw.githubusercontent.com/schwaxi/garmin-gateway/main/icon.png"
+    networks:
+      - garmin-net
+
+networks:
+  garmin-net:
+    external: true

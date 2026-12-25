@@ -1,0 +1,339 @@
+"""HTTP-API des Garmin Gateways.
+
+Alle Endpunkte unter /v1 außer /healthz verlangen ein Bearer-Token (GATEWAY_TOKEN).
+Lesen läuft über die offizielle Garmin Connect Personal API (wenn ein Key hinterlegt ist),
+Schreiben und Ausrüstung/Ausrüstungszuordnung über python-garminconnect.
+"""
+from __future__ import annotations
+
+import logging
+import os
+import re
+import secrets
+import threading
+from contextlib import asynccontextmanager
+from typing import Any
+
+from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query, Response
+
+from . import __version__, config, normalize
+from .personal import PersonalBackend, PersonalError, PersonalNotConfigured
+from .python_backend import NotLoggedIn, PythonBackend
+from .store import READ_BACKENDS, Store
+
+logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"), format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+log = logging.getLogger("gateway")
+
+store = Store()
+personal = PersonalBackend(store)
+pythonlib = PythonBackend(store)
+
+
+def _init_accounts() -> None:
+    for name in config.default_accounts():
+        if store.valid_name(name):
+            store.ensure(name)
+    for name in store.names():
+        try:
+            pythonlib.try_tokens(name)
+        except Exception:  # noqa: BLE001
+            log.exception("Anmelden mit gespeicherten Tokens für %s fehlgeschlagen", name)
+    if not config.gateway_tokens():
+        log.warning("GATEWAY_TOKEN/GATEWAY_TOKENS ist nicht gesetzt - alle Anfragen werden abgelehnt.")
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    threading.Thread(target=_init_accounts, daemon=True, name="gateway-init").start()
+    yield
+
+
+app = FastAPI(title="Garmin Gateway", version=__version__, lifespan=lifespan,
+              description="Lokaler Gateway für Garmin Connect: Lesen über die Personal API, Schreiben über python-garminconnect.")
+
+
+# ---------------------------------------------------------------- Middleware / Abhängigkeiten
+def require_token(authorization: str = Header(default="")) -> None:
+    tokens = config.gateway_tokens()
+    supplied = authorization[7:].strip() if authorization.lower().startswith("bearer ") else ""
+    if not supplied or not tokens or not any(secrets.compare_digest(supplied, t) for t in tokens):
+        raise HTTPException(401, "Ungültiges oder fehlendes Gateway-Token.",
+                            headers={"WWW-Authenticate": "Bearer"})
+
+
+def account_dep(account: str) -> str:
+    name = account.strip().lower()
+    if not store.valid_name(name):
+        raise HTTPException(400, "Ungültiger Kontoname (erlaubt: a-z, 0-9, -, _; höchstens 32 Zeichen).")
+    store.ensure(name)
+    return name
+
+
+def _personal_exc(e: PersonalError) -> HTTPException:
+    status = e.status if e.status in (401, 403, 429) else 502
+    return HTTPException(status, str(e))
+
+
+def _read_source(account: str) -> str:
+    mode = store.read_backend(account)
+    if mode == "python":
+        return "python"
+    if mode == "personal":
+        return "personal"
+    return "personal (Fallback python)" if store.has_personal_key(account) else "python"
+
+
+def _read(account: str, response: Response, via_personal, via_python):
+    """Lesen mit Backend-Wahl: Personal API bevorzugt, python als Fallback (Modus auto)."""
+    mode = store.read_backend(account)
+    use_personal = mode == "personal" or (mode == "auto" and store.has_personal_key(account))
+    if use_personal:
+        try:
+            data = via_personal()
+            response.headers["X-Garmin-Backend"] = "personal"
+            return data
+        except PersonalNotConfigured as e:
+            if mode == "personal":
+                raise HTTPException(503, str(e)) from e
+        except PersonalError as e:
+            if mode == "personal":
+                raise _personal_exc(e) from e
+            log.warning("Personal API für %s fehlgeschlagen, nutze python-garminconnect: %s", account, e)
+            response.headers["X-Garmin-Fallback"] = "personal"
+    try:
+        data = via_python()
+    except NotLoggedIn as e:
+        raise HTTPException(400, str(e)) from e
+    except HTTPException:
+        raise
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, f"Garmin-Abfrage über python-garminconnect fehlgeschlagen: {e}") from e
+    response.headers["X-Garmin-Backend"] = "python"
+    return data
+
+
+# ---------------------------------------------------------------- Status
+@app.get("/healthz")
+def healthz() -> dict[str, bool]:
+    return {"ok": True}
+
+
+@app.get("/", include_in_schema=False)
+def root() -> dict[str, Any]:
+    return {"name": "Garmin Gateway", "version": __version__, "docs": "/docs", "status": "/v1/status"}
+
+
+def _account_status(account: str) -> dict[str, Any]:
+    return {
+        "account": account,
+        "python": pythonlib.state(account),
+        "personal": personal.status(account),
+        "read_backend": store.read_backend(account),
+        "sources": {
+            "activities": _read_source(account),
+            "weights": _read_source(account),
+            "activity_types": _read_source(account),
+            "gear": "python",
+            "writes": "python",
+        },
+    }
+
+
+@app.get("/v1/status", dependencies=[Depends(require_token)])
+def all_status() -> dict[str, Any]:
+    return {"version": __version__, "accounts": {n: _account_status(n) for n in store.names()}}
+
+
+@app.get("/v1/accounts/{account}/status", dependencies=[Depends(require_token)])
+def account_status(account: str = Depends(account_dep)) -> dict[str, Any]:
+    return _account_status(account)
+
+
+@app.put("/v1/accounts/{account}/settings", dependencies=[Depends(require_token)])
+def put_settings(payload: dict = Body(...), account: str = Depends(account_dep)) -> dict[str, Any]:
+    mode = str(payload.get("read_backend") or "").strip().lower()
+    if mode not in READ_BACKENDS:
+        raise HTTPException(400, "read_backend muss auto, personal oder python sein.")
+    store.set_read_backend(account, mode)
+    return _account_status(account)
+
+
+# ---------------------------------------------------------------- Anmeldung (python-garminconnect)
+@app.post("/v1/accounts/{account}/login", dependencies=[Depends(require_token)])
+def login(payload: dict = Body(...), account: str = Depends(account_dep)) -> dict[str, Any]:
+    return pythonlib.login(account, str(payload.get("email") or ""), str(payload.get("password") or ""))
+
+
+@app.post("/v1/accounts/{account}/mfa", dependencies=[Depends(require_token)])
+def mfa(payload: dict = Body(...), account: str = Depends(account_dep)) -> dict[str, Any]:
+    return pythonlib.mfa(account, str(payload.get("code") or ""))
+
+
+@app.post("/v1/accounts/{account}/logout", dependencies=[Depends(require_token)])
+def logout(account: str = Depends(account_dep)) -> dict[str, Any]:
+    return pythonlib.logout(account)
+
+
+# ---------------------------------------------------------------- Personal-API-Key
+@app.put("/v1/accounts/{account}/personal-api-key", dependencies=[Depends(require_token)])
+def put_personal_key(payload: dict = Body(...), account: str = Depends(account_dep)) -> dict[str, Any]:
+    key = str(payload.get("api_key") or payload.get("apiKey") or "").strip()
+    if not key:
+        raise HTTPException(400, "api_key fehlt.")
+    try:
+        personal.validate_key(account, key)
+    except PersonalError as e:
+        status = e.status if e.status in (401, 403, 429) else 400
+        raise HTTPException(status, str(e)) from e
+    store.set_personal_key(account, key)
+    personal.invalidate(account)
+    return personal.status(account)
+
+
+@app.delete("/v1/accounts/{account}/personal-api-key", dependencies=[Depends(require_token)])
+def delete_personal_key(account: str = Depends(account_dep)) -> dict[str, Any]:
+    store.delete_personal_key(account)
+    personal.invalidate(account)
+    return personal.status(account)
+
+
+# ---------------------------------------------------------------- Aktivitäten (lesen)
+@app.get("/v1/accounts/{account}/activities", dependencies=[Depends(require_token)])
+def list_activities(response: Response, account: str = Depends(account_dep),
+                    start: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=1000),
+                    startDate: str | None = None, endDate: str | None = None,
+                    activityType: str | None = None, activitySubType: str | None = None,
+                    sortOrder: str | None = None, excludeChildren: bool | None = None) -> list[dict]:
+    """Aktivitäten lesen. Parameter wie bei Garmins Aktivitätssuche (start, limit, startDate, endDate, …).
+
+    sortOrder und excludeChildren werden nur vom python-Fallback ausgewertet; die Personal API
+    liefert die neuesten Aktivitäten zuerst und ignoriert beide.
+    """
+    def via_personal() -> list[dict]:
+        return personal.activities(account, start=start, limit=limit, start_date=startDate, end_date=endDate,
+                                   activity_type=activityType, activity_sub_type=activitySubType)
+
+    def via_python() -> list[dict]:
+        if startDate or endDate:
+            acts = pythonlib.activities_by_date(account, startDate, endDate, activityType, sortOrder)
+            return acts[start:start + limit]
+        return pythonlib.recent_activities(account, start + limit)[start:start + limit]
+
+    return _read(account, response, via_personal, via_python)
+
+
+@app.get("/v1/accounts/{account}/activities/{activity_id}/gear", dependencies=[Depends(require_token)])
+def activity_gear(activity_id: int, response: Response, account: str = Depends(account_dep)) -> list[str]:
+    """Ausrüstung einer Aktivität als Namen (nur python-garminconnect)."""
+    response.headers["X-Garmin-Backend"] = "python"
+    try:
+        return pythonlib.activity_gear(account, activity_id)
+    except NotLoggedIn as e:
+        raise HTTPException(400, str(e)) from e
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, f"Garmin-Abfrage über python-garminconnect fehlgeschlagen: {e}") from e
+
+
+@app.get("/v1/accounts/{account}/gear", dependencies=[Depends(require_token)])
+def gear_list(response: Response, account: str = Depends(account_dep)) -> list[str]:
+    """Alle Ausrüstungsgegenstände als Namen (nur python-garminconnect)."""
+    response.headers["X-Garmin-Backend"] = "python"
+    try:
+        return pythonlib.gear_list(account)
+    except NotLoggedIn as e:
+        raise HTTPException(400, str(e)) from e
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, f"Garmin-Abfrage über python-garminconnect fehlgeschlagen: {e}") from e
+
+
+@app.get("/v1/accounts/{account}/activity-types", dependencies=[Depends(require_token)])
+def activity_types(response: Response, account: str = Depends(account_dep)) -> list[dict]:
+    """Alle Sportarten als Liste aus {"typeId", "typeKey", "parentTypeId"}."""
+    raw = _read(account, response,
+                lambda: personal.activity_types(account),
+                lambda: pythonlib.activity_types(account))
+    return normalize.normalize_activity_types(raw)
+
+
+# ---------------------------------------------------------------- Gewicht
+@app.get("/v1/accounts/{account}/weights", dependencies=[Depends(require_token)])
+def get_weights(response: Response, account: str = Depends(account_dep),
+                from_: str = Query(alias="from"), to: str = Query()) -> list[dict]:
+    """Wiege-Einträge im Zeitraum (YYYY-MM-DD) als [{"date", "kg", "bodyFat", "bmi", "source"}]."""
+    for v in (from_, to):
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", v or ""):
+            raise HTTPException(400, "Datum als YYYY-MM-DD angeben (from, to).")
+    if from_ > to:
+        raise HTTPException(400, "from muss vor to liegen.")
+    data = _read(account, response,
+                 lambda: personal.weights(account, from_, to),
+                 lambda: pythonlib.body_composition(account, from_, to))
+    return normalize.normalize_weights(data)
+
+
+@app.post("/v1/accounts/{account}/weights", dependencies=[Depends(require_token)])
+def upload_weight(payload: dict = Body(...), account: str = Depends(account_dep)) -> dict[str, bool]:
+    """Körperdaten zu Garmin hochladen (nur python-garminconnect).
+
+    Body: timestamp (Pflicht), weight in kg (Pflicht) und optional percent_fat, percent_hydration,
+    muscle_mass, bone_mass, visceral_fat_rating, bmi, … (wie add_body_composition).
+    """
+    timestamp = payload.get("timestamp")
+    weight = payload.get("weight")
+    if not timestamp or not isinstance(weight, (int, float)) or isinstance(weight, bool):
+        raise HTTPException(400, "timestamp und weight (kg) angeben.")
+    values = {k: v for k, v in payload.items() if k not in ("timestamp", "weight") and v is not None}
+    try:
+        resp = pythonlib.add_body_composition(account, str(timestamp), {"weight": float(weight), **values})
+    except NotLoggedIn as e:
+        raise HTTPException(400, str(e)) from e
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, f"Garmin-Upload fehlgeschlagen: {e}") from e
+    problems = import_problems(resp)
+    if problems:
+        raise HTTPException(502, "Garmin hat die Messung abgelehnt: " + "; ".join(problems))
+    return {"ok": True}
+
+
+def import_problems(resp: Any) -> list[str]:
+    """Fehlermeldungen aus Garmins FIT-Import-Antwort holen (leere Liste = angenommen)."""
+    imp = resp.get("detailedImportResult") if isinstance(resp, dict) else None
+    msgs: list[str] = []
+    for f in (imp or {}).get("failures") or []:
+        found: list[str] = []
+        for m in (f.get("messages") or []) if isinstance(f, dict) else []:
+            if isinstance(m, dict) and m.get("content"):
+                found.append(str(m["content"]))
+        msgs.extend(found or [str(f)[:200]])
+    return msgs
+
+
+# ---------------------------------------------------------------- Aktivitäten (schreiben)
+@app.patch("/v1/accounts/{account}/activities/{activity_id}", dependencies=[Depends(require_token)])
+def patch_activity(activity_id: int, payload: dict = Body(...), account: str = Depends(account_dep)) -> dict[str, Any]:
+    """Aktivität ändern (nur python-garminconnect). Erlaubte Felder: name, description, type_key."""
+    unknown = set(payload) - {"name", "description", "type_key"}
+    if unknown:
+        raise HTTPException(400, f"Unbekannte Felder: {', '.join(sorted(unknown))}")
+    changed: list[str] = []
+    try:
+        if payload.get("type_key"):
+            pythonlib.set_type(account, activity_id, str(payload["type_key"]))
+            changed.append("type_key")
+        if payload.get("name") is not None:
+            pythonlib.rename(account, activity_id, str(payload["name"]))
+            changed.append("name")
+        if payload.get("description") is not None:
+            pythonlib.set_description(account, activity_id, str(payload["description"]))
+            changed.append("description")
+    except HTTPException:
+        raise
+    except NotLoggedIn as e:
+        raise HTTPException(400, str(e)) from e
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, f"Garmin-Änderung fehlgeschlagen: {e}") from e
+    if not changed:
+        raise HTTPException(400, "Nichts zu ändern (name, description oder type_key angeben).")
+    return {"ok": True, "changed": changed}
