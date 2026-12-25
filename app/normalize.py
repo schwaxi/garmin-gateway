@@ -78,19 +78,41 @@ def normalize_weight_entry(entry: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def normalize_weights(payload: Any) -> list[dict[str, Any]]:
-    """Wiege-Einträge aus der Personal API oder von get_body_composition auf eine Liste bringen."""
+def _weight_entries(payload: Any) -> list[Any]:
+    """Einzelne Wiege-Einträge aus den verschiedenen Garmin-Antwortformen holen.
+
+    - Personal API: {"dailyWeightSummaries": [{"summaryDate", "latestWeight", "allWeightMetrics": [...]}]}
+    - python-garminconnect: {"dateWeightList": [...]}
+    - direkt eine Liste
+    """
     if payload is None:
         return []
-    entries: list[Any] = []
-    if isinstance(payload, dict):
-        for key in ("dateWeightList", "weightList", "weights", "items"):
-            v = payload.get(key)
-            if isinstance(v, list):
-                entries = v
-                break
-    elif isinstance(payload, list):
-        entries = payload
+    if isinstance(payload, list):
+        return payload
+    if not isinstance(payload, dict):
+        return []
+    summaries = payload.get("dailyWeightSummaries")
+    if isinstance(summaries, list):
+        entries: list[Any] = []
+        for day in summaries:
+            if not isinstance(day, dict):
+                continue
+            metrics = day.get("allWeightMetrics")
+            if isinstance(metrics, list) and metrics:
+                entries.extend(metrics)
+            elif isinstance(day.get("latestWeight"), dict):
+                entries.append(day["latestWeight"])
+        return entries
+    for key in ("dateWeightList", "weightList", "weights", "items"):
+        v = payload.get(key)
+        if isinstance(v, list):
+            return v
+    return []
+
+
+def normalize_weights(payload: Any) -> list[dict[str, Any]]:
+    """Wiege-Einträge aus der Personal API oder von get_body_composition auf eine Liste bringen."""
+    entries = _weight_entries(payload)
     out: list[dict[str, Any]] = []
     for e in entries:
         if not isinstance(e, dict):
