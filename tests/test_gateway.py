@@ -35,6 +35,19 @@ def test_healthz_ohne_token(client):
     assert client.get("/healthz").json() == {"ok": True}
 
 
+def test_statusseite_ohne_token(client):
+    r = client.get("/")
+    assert r.status_code == 200
+    assert r.headers["content-type"].startswith("text/html")
+    assert "Garmin Gateway" in r.text and "v1/status" in r.text
+    assert "test-token" not in r.text  # Token wird nie in die Seite geschrieben
+
+
+def test_info_ohne_token(client):
+    r = client.get("/v1/info")
+    assert r.status_code == 200 and r.json()["docs"] == "/docs"
+
+
 def test_status_ohne_token_401(client):
     assert client.get("/v1/status").status_code == 401
 

@@ -1,0 +1,398 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Garmin Gateway</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%231e293b'/%3E%3Cpath d='M7 22l5-7 4 4 5-9 4 6' fill='none' stroke='%2334d399' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<style>
+  :root {
+    --bg: #0b1118;
+    --panel: #131c27;
+    --panel-2: #18232f;
+    --line: #243244;
+    --text: #e7eef7;
+    --muted: #93a4b8;
+    --accent: #34d399;
+    --ok: #22c55e;
+    --warn: #f59e0b;
+    --err: #ef4444;
+    --radius: 12px;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    min-height: 100vh;
+    padding: 22px clamp(12px, 3vw, 36px) 40px;
+  }
+  .wrap { max-width: 1080px; margin: 0 auto; }
+
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 18px; }
+  header h1 { font-size: 21px; font-weight: 650; margin: 0; letter-spacing: .2px; }
+  .badge { display: inline-block; font-size: 12px; color: var(--muted); border: 1px solid var(--line);
+           border-radius: 999px; padding: 1px 9px; margin-left: 8px; vertical-align: 2px; }
+  .spacer { flex: 1; }
+  .btn { background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 9px;
+         padding: 7px 13px; font: inherit; font-size: 14px; cursor: pointer; text-decoration: none; }
+  .btn:hover { border-color: #3a4d66; }
+  .btn.primary { background: #0f6e52; border-color: #148a67; }
+  .btn.primary:hover { background: #128562; }
+  .btn[disabled] { opacity: .55; cursor: default; }
+  .link { color: var(--accent); text-decoration: none; font-size: 14px; }
+  .link:hover { text-decoration: underline; }
+
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
+          padding: 16px 18px; margin-bottom: 14px; }
+
+  #login { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+  #login input { flex: 1 1 240px; min-width: 180px; background: var(--bg); color: var(--text);
+                 border: 1px solid var(--line); border-radius: 9px; padding: 8px 11px; font: inherit; }
+  #login input:focus { outline: 2px solid #165e4a; outline-offset: 1px; }
+  .hint { color: var(--muted); font-size: 13px; margin: 8px 0 0; width: 100%; }
+  .error { color: #fca5a5; font-size: 13px; margin: 8px 0 0; width: 100%; }
+  .hidden { display: none !important; }
+
+  .acc-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 12px; }
+  .acc-head h2 { font-size: 16px; margin: 0; font-weight: 600; }
+  .acc-head .chip { font-size: 12.5px; color: var(--muted); background: var(--panel-2); border: 1px solid var(--line);
+                    border-radius: 999px; padding: 2px 10px; }
+
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px; margin-bottom: 12px; }
+  .box { background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; padding: 11px 13px; }
+  .label { font-size: 12px; text-transform: uppercase; letter-spacing: .6px; color: var(--muted); margin-bottom: 5px; }
+  .value { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; font-size: 14.5px; }
+  .sub { color: var(--muted); font-size: 13px; margin-top: 5px; word-break: break-word; }
+  .sub.err { color: #fca5a5; }
+  .sub.warn { color: #fcd34d; }
+
+  .pill { display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px; font-weight: 600;
+          border-radius: 999px; padding: 1px 9px; border: 1px solid transparent; white-space: nowrap; }
+  .pill::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+  .pill.ok { color: #86efac; background: rgba(34,197,94,.12); border-color: rgba(34,197,94,.35); }
+  .pill.warn { color: #fcd34d; background: rgba(245,158,11,.12); border-color: rgba(245,158,11,.35); }
+  .pill.err { color: #fca5a5; background: rgba(239,68,68,.12); border-color: rgba(239,68,68,.35); }
+  .pill.off { color: #94a3b8; background: rgba(148,163,184,.1); border-color: rgba(148,163,184,.3); }
+
+  .sources { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+  .sources td { padding: 6px 4px; border-top: 1px solid var(--line); }
+  .sources tr:first-child td { border-top: 0; }
+  .sources td:first-child { color: var(--muted); width: 42%; }
+  .sources td:last-child { text-align: right; color: var(--text); }
+  .src-python { color: #93c5fd; }
+  .src-personal { color: #86efac; }
+
+  #banner { margin-bottom: 14px; }
+  #banner .card { margin: 0; border-color: rgba(239,68,68,.45); color: #fca5a5; }
+  .meta { display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; color: var(--muted); font-size: 13px; margin: 6px 0 14px; }
+  .meta strong { color: var(--text); font-weight: 600; }
+  .empty { color: var(--muted); font-size: 14px; }
+
+  footer { margin-top: 22px; color: var(--muted); font-size: 13px; display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; }
+  footer a { color: var(--accent); text-decoration: none; margin-right: 12px; }
+  footer a:hover { text-decoration: underline; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Garmin Gateway <span class="badge" id="version">v?</span></h1>
+    <div class="spacer"></div>
+    <button class="btn" id="refresh" type="button" title="Status neu laden">↻ Aktualisieren</button>
+    <a class="btn" href="/docs" target="_blank" rel="noopener">API-Doku</a>
+  </header>
+
+  <section class="card" id="login" aria-label="Zugang">
+    <input id="token" type="password" placeholder="Gateway-Token (GATEWAY_TOKEN aus der .env)" autocomplete="off" spellcheck="false">
+    <button class="btn primary" id="connect" type="button">Verbinden</button>
+    <button class="btn hidden" id="forget" type="button" title="Gespeichertes Token löschen">Token vergessen</button>
+    <p class="hint" id="loginHint">Das Token wird nur lokal in diesem Browser gespeichert und als <code>Authorization: Bearer …</code> mitgeschickt.</p>
+    <p class="error hidden" id="loginError" role="alert"></p>
+  </section>
+
+  <div id="banner"></div>
+  <div class="meta hidden" id="meta">
+    <span>Aktualisiert: <strong id="updated">–</strong></span>
+    <span id="accountsCount"></span>
+  </div>
+
+  <main id="accounts"></main>
+
+  <footer>
+    <span>Weitere Dienste:</span>
+    <span id="links"></span>
+  </footer>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  var STORAGE_KEY = "garmin-gateway.token";
+  var REFRESH_MS = 30000;
+
+  var $ = function (id) { return document.getElementById(id); };
+  var state = { token: "", timer: null, busy: false };
+
+  function el(tag, attrs, children) {
+    var node = document.createElement(tag);
+    if (attrs) {
+      Object.keys(attrs).forEach(function (k) {
+        if (k === "text") node.textContent = attrs[k];
+        else if (k === "class") node.className = attrs[k];
+        else node.setAttribute(k, attrs[k]);
+      });
+    }
+    (children || []).forEach(function (c) {
+      if (c == null) return;
+      node.appendChild(typeof c === "string" ? document.createTextNode(c) : c);
+    });
+    return node;
+  }
+
+  function clear(node) { while (node.firstChild) node.removeChild(node.firstChild); }
+
+  function pill(text, kind) { return el("span", { class: "pill " + kind, text: text }); }
+
+  function fmtTime(value) {
+    if (!value) return "";
+    var d = new Date(value);
+    if (isNaN(d.getTime())) return String(value);
+    return d.toLocaleString("de-DE", { day: "2-digit", month: "2-digit", year: "numeric",
+                                       hour: "2-digit", minute: "2-digit" });
+  }
+
+  function backendLabel(value) {
+    if (value === "auto") return "auto (Personal API, sonst python)";
+    if (value === "personal") return "personal (nur Personal API)";
+    if (value === "python") return "python (nur python-garminconnect)";
+    return String(value || "–");
+  }
+
+  // ------------------------------------------------------------ Token / Login
+  function loadToken() {
+    try { return localStorage.getItem(STORAGE_KEY) || ""; } catch (e) { return ""; }
+  }
+  function saveToken(token) {
+    try { localStorage.setItem(STORAGE_KEY, token); } catch (e) { /* Privatmodus */ }
+  }
+  function dropToken() {
+    try { localStorage.removeItem(STORAGE_KEY); } catch (e) { /* egal */ }
+  }
+
+  function showLogin(message) {
+    $("login").classList.remove("hidden");
+    $("forget").classList.toggle("hidden", !loadToken());
+    var err = $("loginError");
+    if (message) { err.textContent = message; err.classList.remove("hidden"); }
+    else { err.textContent = ""; err.classList.add("hidden"); }
+    $("token").focus();
+  }
+
+  function hideLogin() {
+    $("login").classList.add("hidden");
+    $("loginError").classList.add("hidden");
+  }
+
+  // ------------------------------------------------------------ Rendering
+  function renderBanner(text) {
+    var box = $("banner");
+    clear(box);
+    if (text) box.appendChild(el("div", { class: "card", text: text }));
+  }
+
+  function personalBox(p) {
+    p = p || {};
+    var kind = "off", label = "Nicht konfiguriert", sub = "", subClass = "sub";
+    if (p.configured && p.ok) {
+      kind = "ok"; label = "OK";
+    } else if (p.configured) {
+      kind = "err"; label = "Fehler";
+    }
+    var extra = p.hint ? "Key …" + p.hint : "";
+    if (p.configured && p.ok && p.token_expires_at) {
+      var exp = new Date(p.token_expires_at);
+      var hours = (exp.getTime() - Date.now()) / 3600000;
+      sub = "Token gültig bis " + fmtTime(p.token_expires_at);
+      if (!isNaN(exp.getTime()) && hours < 0) { sub = "Token abgelaufen seit " + fmtTime(p.token_expires_at); subClass += " warn"; }
+      else if (!isNaN(exp.getTime()) && hours < 24) { sub += " (läuft bald ab)"; subClass += " warn"; }
+    } else if (p.configured && p.message) {
+      sub = p.message; subClass += " err";
+    } else if (!p.configured) {
+      sub = p.message || "Kein Personal-API-Key hinterlegt.";
+    }
+    var value = [pill(label, kind)];
+    if (extra) value.push(el("span", { text: extra }));
+    return el("div", { class: "box" }, [
+      el("div", { class: "label", text: "Personal API (Lesen)" }),
+      el("div", { class: "value" }, value),
+      sub ? el("div", { class: subClass, text: sub }) : null
+    ]);
+  }
+
+  function pythonBox(p) {
+    p = p || {};
+    var map = {
+      ok: ["ok", "Angemeldet"],
+      mfa_required: ["warn", "MFA erforderlich"],
+      logged_out: ["off", "Nicht angemeldet"],
+      error: ["err", "Fehler"]
+    };
+    var hit = map[p.status] || ["off", p.status || "Unbekannt"];
+    var value = [pill(hit[1], hit[0])];
+    if (p.user) value.push(el("span", { text: p.user }));
+    var sub = p.message || "";
+    var subClass = "sub" + (p.status === "error" ? " err" : "");
+    return el("div", { class: "box" }, [
+      el("div", { class: "label", text: "Garmin-Login (Schreiben)" }),
+      el("div", { class: "value" }, value),
+      sub ? el("div", { class: subClass, text: sub }) : null
+    ]);
+  }
+
+  function sourceRow(label, value) {
+    var cls = "";
+    if (value === "python") cls = "src-python";
+    else if (String(value || "").indexOf("personal") === 0) cls = "src-personal";
+    return el("tr", null, [
+      el("td", { text: label }),
+      el("td", { class: cls, text: value || "–" })
+    ]);
+  }
+
+  function accountCard(name, acc) {
+    acc = acc || {};
+    var sources = acc.sources || {};
+    var table = el("table", { class: "sources" }, [
+      sourceRow("Aktivitäten", sources.activities),
+      sourceRow("Gewichte", sources.weights),
+      sourceRow("Sportarten", sources.activity_types),
+      sourceRow("Ausrüstung", sources.gear),
+      sourceRow("Schreibzugriff", sources.writes)
+    ]);
+    return el("article", { class: "card" }, [
+      el("div", { class: "acc-head" }, [
+        el("h2", { text: "Konto „" + name + "“" }),
+        el("span", { class: "chip", text: "Lese-Backend: " + backendLabel(acc.read_backend) })
+      ]),
+      el("div", { class: "grid" }, [personalBox(acc.personal), pythonBox(acc.python)]),
+      table
+    ]);
+  }
+
+  function render(data) {
+    if (data.version) $("version").textContent = "v" + data.version;
+    var box = $("accounts");
+    clear(box);
+    var names = Object.keys(data.accounts || {}).sort();
+    if (!names.length) {
+      box.appendChild(el("div", { class: "card empty",
+        text: "Noch keine Konten angelegt. Ein Konto entsteht automatisch beim ersten Zugriff über die API." }));
+      $("accountsCount").textContent = "";
+    } else {
+      names.forEach(function (name) { box.appendChild(accountCard(name, data.accounts[name])); });
+      $("accountsCount").textContent = names.length === 1 ? "1 Konto" : names.length + " Konten";
+    }
+    $("updated").textContent = new Date().toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    $("meta").classList.remove("hidden");
+    renderBanner("");
+  }
+
+  // ------------------------------------------------------------ Laden
+  function load(token) {
+    if (state.busy) return;
+    state.busy = true;
+    $("refresh").disabled = true;
+    fetch("/v1/status", { headers: { "Authorization": "Bearer " + token }, cache: "no-store" })
+      .then(function (r) {
+        if (r.status === 401) { var e = new Error("unauthorized"); e.code = 401; throw e; }
+        if (!r.ok) { throw new Error("HTTP " + r.status); }
+        return r.json();
+      })
+      .then(function (data) {
+        state.token = token;
+        saveToken(token);
+        hideLogin();
+        render(data);
+        schedule();
+      })
+      .catch(function (err) {
+        if (err && err.code === 401) {
+          stopTimer();
+          dropToken();
+          clear($("accounts"));
+          $("meta").classList.add("hidden");
+          renderBanner("");
+          showLogin("Der Token wurde von Garmin Gateway abgelehnt.");
+        } else {
+          renderBanner("Garmin Gateway nicht erreichbar oder fehlerhaft: " + (err && err.message ? err.message : err));
+        }
+      })
+      .then(function () {
+        state.busy = false;
+        $("refresh").disabled = false;
+      });
+  }
+
+  function schedule() {
+    stopTimer();
+    state.timer = setInterval(function () {
+      if (document.visibilityState === "visible" && state.token) load(state.token);
+    }, REFRESH_MS);
+  }
+  function stopTimer() {
+    if (state.timer) { clearInterval(state.timer); state.timer = null; }
+  }
+
+  // ------------------------------------------------------------ Dienste-Links
+  function renderLinks() {
+    var host = window.location.protocol + "//" + window.location.hostname;
+    var items = [
+      ["Garmin Gateway (API-Doku)", window.location.origin + "/docs"],
+      ["Tanita", host + ":8087"],
+      ["garmin-renamer", host + ":8085"]
+    ];
+    var box = $("links");
+    clear(box);
+    items.forEach(function (it) {
+      box.appendChild(el("a", { href: it[1], target: "_blank", rel: "noopener", text: it[0] }));
+    });
+  }
+
+  // ------------------------------------------------------------ Events
+  $("connect").addEventListener("click", function () {
+    var token = $("token").value.trim();
+    if (!token) { showLogin("Bitte das Gateway-Token eingeben."); return; }
+    load(token);
+  });
+  $("token").addEventListener("keydown", function (ev) {
+    if (ev.key === "Enter") $("connect").click();
+  });
+  $("forget").addEventListener("click", function () {
+    dropToken();
+    stopTimer();
+    state.token = "";
+    $("token").value = "";
+    clear($("accounts"));
+    $("meta").classList.add("hidden");
+    showLogin("");
+  });
+  $("refresh").addEventListener("click", function () {
+    var token = state.token || loadToken();
+    if (token) load(token); else showLogin("");
+  });
+  document.addEventListener("visibilitychange", function () {
+    if (document.visibilityState === "visible" && state.token) load(state.token);
+  });
+
+  // ------------------------------------------------------------ Start
+  renderLinks();
+  var saved = loadToken();
+  if (saved) { $("token").value = saved; load(saved); }
+  else { showLogin(""); }
+})();
+</script>
+</body>
+</html>

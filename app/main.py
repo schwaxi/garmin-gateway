@@ -12,9 +12,11 @@ import re
 import secrets
 import threading
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 
 from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query, Response
+from fastapi.responses import FileResponse
 
 from . import __version__, config, normalize
 from .personal import PersonalBackend, PersonalError, PersonalNotConfigured
@@ -27,6 +29,8 @@ log = logging.getLogger("gateway")
 store = Store()
 personal = PersonalBackend(store)
 pythonlib = PythonBackend(store)
+
+STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 
 def _init_accounts() -> None:
@@ -119,7 +123,15 @@ def healthz() -> dict[str, bool]:
 
 
 @app.get("/", include_in_schema=False)
-def root() -> dict[str, Any]:
+def root() -> FileResponse:
+    """Kleine Statusseite (eigenständiges HTML, Token wird im Browser eingegeben)."""
+    return FileResponse(STATIC_DIR / "index.html", media_type="text/html; charset=utf-8",
+                        headers={"Cache-Control": "no-store"})
+
+
+@app.get("/v1/info", include_in_schema=False)
+def info() -> dict[str, Any]:
+    """Kurzinfo (wie früher unter "/")."""
     return {"name": "Garmin Gateway", "version": __version__, "docs": "/docs", "status": "/v1/status"}
 
 

@@ -60,8 +60,12 @@ bekommen `GARMIN_GATEWAY_URL=http://garmin-gateway:8080`, `GARMIN_GATEWAY_TOKEN=
 
 ## API
 
-Basis: `http://garmin-gateway:8080`. Außer `/healthz` und `/` braucht jeder Aufruf
+Basis: `http://garmin-gateway:8080`. Außer `/healthz`, `/` und `/v1/info` braucht jeder Aufruf
 `Authorization: Bearer <GATEWAY_TOKEN>`. Interaktive Doku unter `/docs`.
+
+Die Startseite `/` ist eine kleine Statusseite im Browser: Sie fragt einmal nach dem Gateway-Token (wird nur lokal im
+Browser gespeichert), zeigt pro Konto den Zustand von Personal API und python-Login, das gewählte Lese-Backend und die
+Quellen je Aufgabentyp – und verlinkt Doku, Tanita und Renamer. Ein Klick auf „WebUI“ in Unraid öffnet diese Seite.
 
 Antworten, die von Garmin stammen, tragen den Header `X-Garmin-Backend: personal|python`; bei automatischem Fallback
 zusätzlich `X-Garmin-Fallback: personal`.
