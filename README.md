@@ -88,12 +88,14 @@ zusätzlich `X-Garmin-Fallback: personal`.
 | GET | `/v1/accounts/{konto}/weights?from=YYYY-MM-DD&to=YYYY-MM-DD` | Wiege-Einträge `[{date, kg, bodyFat, bmi, source}]` |
 | POST | `/v1/accounts/{konto}/weights` | Körperdaten hochladen: `{"timestamp", "weight", "muscle_mass", …}` (python) |
 | PATCH | `/v1/accounts/{konto}/activities/{id}` | Aktivität ändern: `{"name", "description", "type_key"}` (python) |
+| POST | `/v1/accounts/{konto}/activities/{id}/replace` | Aktivität ersetzen: alte löschen + Datei aus dem Body hochladen (`?mode=import` Standard ohne Weitergabe an Dritte, `?mode=upload` wie Garmin-Web-Import) → `{ok, deleted, mode, newActivityId, status}` |
 
 Hinweise:
 
 - `GET .../activities` liefert die Garmin-Aktivitätsobjekte (wie die Garmin-Weboberfläche). `sortOrder` und
   `excludeChildren` wertet nur der python-Fallback aus; die Personal API liefert die neuesten zuerst.
 - `PATCH .../activities/{id}` setzt nur die angegebenen Felder; die Antwort nennt sie unter `"changed"`.
+- `POST .../activities/{id}/replace` nimmt die Datei roh im Body (`curl -X POST -H "Authorization: Bearer …" --data-binary @repariert.fit "…/replace?mode=import"`). `import` = Import ohne Weitergabe an Dritte (wie der Import der Garmin-Connect-App), `upload` = wie der Web-Import. Ist die alte Aktivität gelöscht und der Upload scheitert, sagt die Fehlermeldung (502) das ausdrücklich.
 - Fehler kommen als `{"detail": "…"}` mit passendem HTTP-Status (400 Eingabe/Login, 401 Key abgelehnt, 429 Garmin bremst,
   502 Garmin-Fehler, 503 Backend nicht konfiguriert).
 

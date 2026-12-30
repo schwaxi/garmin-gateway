@@ -237,3 +237,19 @@ class PythonBackend:
 
     def add_body_composition(self, account: str, timestamp: str, values: dict[str, Any]) -> Any:
         return self._client(account).add_body_composition(timestamp=timestamp, **values)
+
+    def delete_activity(self, account: str, activity_id: int) -> Any:
+        c = self._client(account)
+        fn = getattr(c, "delete_activity", None)
+        if not callable(fn):
+            raise RuntimeError("Diese garminconnect-Version kann keine Aktivitäten löschen.")
+        return fn(str(activity_id))
+
+    def import_activity(self, account: str, path: str, mode: str = "import") -> Any:
+        """Datei hochladen: mode 'import' (ohne Weitergabe an Dritte) oder 'upload' (wie Garmin-Web-Import)."""
+        c = self._client(account)
+        name = "import_activity" if mode == "import" else "upload_activity"
+        fn = getattr(c, name, None)
+        if not callable(fn):
+            raise RuntimeError(f"Diese garminconnect-Version kennt {name} nicht.")
+        return fn(path)

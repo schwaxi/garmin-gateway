@@ -317,3 +317,57 @@ def test_weights_hochladen_abgelehnt(client, monkeypatch):
     r = client.post("/v1/accounts/w4/weights", headers=AUTH, json={"timestamp": "2026-12-25 08:00:00", "weight": 80.5})
     assert r.status_code == 502
     assert "Invalid timestamp" in r.json()["detail"]
+
+
+# ---------------------------------------------------------------- Aktivität ersetzen
+def test_replace_activity(client, monkeypatch):
+    main.store.ensure("rep1")
+    seen = []
+
+    def fake_delete(account, aid):
+        seen.append(("delete", account, aid))
+        return {"deleted": True}
+
+    def fake_import(account, path, mode="import"):
+        seen.append(("import", account, mode, os.path.getsize(path), os.path.exists(path)))
+        return {"status": "uploaded", "detailedImportResult": {"successes": [{"activityId": 99}], "failures": []}}
+
+    monkeypatch.setattr(main.pythonlib, "delete_activity", fake_delete)
+    monkeypatch.setattr(main.pythonlib, "import_activity", fake_import)
+    r = client.post("/v1/accounts/rep1/activities/42/replace", headers=AUTH, content=b"\x0e\x10FITDATA")
+    assert r.status_code == 200
+    assert r.json() == {"ok": True, "deleted": 42, "mode": "import", "newActivityId": 99, "status": "uploaded"}
+    assert seen == [("delete", "rep1", 42), ("import", "rep1", "import", 9, True)]
+
+
+def test_replace_activity_mode_und_pruefungen(client, monkeypatch):
+    main.store.ensure("rep2")
+    seen = []
+    monkeypatch.setattr(main.pythonlib, "delete_activity", lambda a, i: seen.append(("del", i)))
+    monkeypatch.setattr(main.pythonlib, "import_activity",
+                        lambda a, p, mode="import": (seen.append(("imp", mode)), {"status": "uploaded"})[1])
+    r = client.post("/v1/accounts/rep2/activities/7/replace?mode=upload", headers=AUTH, content=b"abc")
+    assert r.status_code == 200 and r.json()["mode"] == "upload"
+    assert seen == [("del", 7), ("imp", "upload")]
+    assert client.post("/v1/accounts/rep2/activities/7/replace?mode=quatsch", headers=AUTH, content=b"abc").status_code == 400
+    assert client.post("/v1/accounts/rep2/activities/7/replace", headers=AUTH, content=b"").status_code == 400
+    assert client.post("/v1/accounts/rep2/activities/7/replace", content=b"abc").status_code == 401
+
+
+def test_replace_activity_fehler(client, monkeypatch):
+    main.store.ensure("rep3")
+
+    def not_logged(*a):
+        raise main.NotLoggedIn("Nicht bei Garmin angemeldet.")
+
+    monkeypatch.setattr(main.pythonlib, "delete_activity", not_logged)
+    r = client.post("/v1/accounts/rep3/activities/5/replace", headers=AUTH, content=b"abc")
+    assert r.status_code == 400
+
+    main.store.ensure("rep4")
+    monkeypatch.setattr(main.pythonlib, "delete_activity", lambda a, i: True)
+    monkeypatch.setattr(main.pythonlib, "import_activity", lambda a, p, mode="import": {
+        "status": "failed",
+        "detailedImportResult": {"failures": [{"messages": [{"content": "bad fit"}]}]}})
+    r = client.post("/v1/accounts/rep4/activities/5/replace", headers=AUTH, content=b"abc")
+    assert r.status_code == 502 and "bad fit" in r.json()["detail"] and "gelöscht" in r.json()["detail"]

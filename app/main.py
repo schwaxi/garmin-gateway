@@ -10,12 +10,13 @@ import logging
 import os
 import re
 import secrets
+import tempfile
 import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query, Response
+from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse
 
 from . import __version__, config, normalize
@@ -349,3 +350,58 @@ def patch_activity(activity_id: int, payload: dict = Body(...), account: str = D
     if not changed:
         raise HTTPException(400, "Nichts zu ändern (name, description oder type_key angeben).")
     return {"ok": True, "changed": changed}
+
+
+# ---------------------------------------------------------------- Aktivität ersetzen (löschen + hochladen)
+def _first_imported_activity_id(resp: Any) -> Any:
+    """Neue Aktivitäts-ID aus Garmins Import-Antwort holen (oder None)."""
+    imp = resp.get("detailedImportResult") if isinstance(resp, dict) else None
+    succ = (imp or {}).get("successes") or []
+    if isinstance(succ, list) and succ and isinstance(succ[0], dict):
+        return succ[0].get("activityId")
+    return None
+
+
+@app.post("/v1/accounts/{account}/activities/{activity_id}/replace", dependencies=[Depends(require_token)])
+async def replace_activity(activity_id: int, request: Request, account: str = Depends(account_dep),
+                           mode: str = Query("import")) -> dict[str, Any]:
+    """Aktivität in Garmin ersetzen: alte löschen, neue Datei (FIT/GPX/TCX) hochladen.
+
+    Body: Dateiinhalt roh. mode=import (Standard): Import ohne Weitergabe an Dritte (Strava & Co.);
+    mode=upload: wie der Import im Garmin-Connect-Web (wird an verbundene Dienste weitergegeben).
+    Achtung: Die alte Aktivität ist gelöscht, auch wenn der Upload danach scheitert (Fehler 502 sagt es).
+    """
+    if mode not in ("import", "upload"):
+        raise HTTPException(400, "mode muss 'import' oder 'upload' sein.")
+    data = await request.body()
+    if not data:
+        raise HTTPException(400, "Kein Dateiinhalt im Body.")
+    if len(data) > 60 * 1024 * 1024:
+        raise HTTPException(413, "Datei ist zu groß.")
+    tmp = tempfile.NamedTemporaryFile(prefix=f"replace-{activity_id}-", suffix=".fit", delete=False)
+    try:
+        tmp.write(data)
+        tmp.close()
+        try:
+            pythonlib.delete_activity(account, activity_id)
+        except NotLoggedIn as e:
+            raise HTTPException(400, str(e)) from e
+        except Exception as e:  # noqa: BLE001
+            raise HTTPException(502, f"Aktivität {activity_id} konnte nicht gelöscht werden (nichts hochgeladen): {e}") from e
+        try:
+            resp = pythonlib.import_activity(account, tmp.name, mode)
+        except Exception as e:  # noqa: BLE001
+            raise HTTPException(502, f"Alte Aktivität {activity_id} wurde gelöscht, aber der Upload ist fehlgeschlagen: {e}") from e
+        problems = import_problems(resp) if isinstance(resp, dict) else []
+        status = resp.get("status") if isinstance(resp, dict) else None
+        if status == "failed" or problems:
+            raise HTTPException(502, f"Alte Aktivität {activity_id} wurde gelöscht, aber Garmin hat den Import abgelehnt: "
+                                     + ("; ".join(problems) or "status failed"))
+        return {"ok": True, "deleted": activity_id, "mode": mode,
+                "newActivityId": _first_imported_activity_id(resp), "status": status}
+    finally:
+        try:
+            os.unlink(tmp.name)
+        except OSError:
+            pass
+
