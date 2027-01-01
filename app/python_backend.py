@@ -253,3 +253,51 @@ class PythonBackend:
         if not callable(fn):
             raise RuntimeError(f"Diese garminconnect-Version kennt {name} nicht.")
         return fn(path)
+
+    # ------------------------------------------------------------ Workouts & Kalender (Plan-Sync)
+    def _method(self, account: str, name: str) -> Any:
+        """Methode der garminconnect-Client-Instanz holen (klare Meldung, wenn sie fehlt)."""
+        fn = getattr(self._client(account), name, None)
+        if not callable(fn):
+            raise RuntimeError(f"Diese garminconnect-Version kennt {name} nicht.")
+        return fn
+
+    def list_workouts(self, account: str, start: int = 0, limit: int = 100) -> list[dict[str, Any]]:
+        out = self._method(account, "get_workouts")(start, limit) or []
+        return [w for w in out if isinstance(w, dict)]
+
+    def get_workout(self, account: str, workout_id: int) -> dict[str, Any]:
+        return self._method(account, "get_workout_by_id")(workout_id)
+
+    def upload_workout(self, account: str, workout: dict[str, Any]) -> dict[str, Any]:
+        return self._method(account, "upload_workout")(workout)
+
+    def update_workout(self, account: str, workout_id: int, workout: dict[str, Any]) -> Any:
+        """Workout in place ersetzen (ID bleibt, Termine bleiben gueltig)."""
+        return self._method(account, "update_workout")(workout_id, workout)
+
+    def delete_workout(self, account: str, workout_id: int) -> Any:
+        return self._method(account, "delete_workout")(workout_id)
+
+    def schedule_workout(self, account: str, workout_id: int, date: str) -> dict[str, Any]:
+        return self._method(account, "schedule_workout")(workout_id, date)
+
+    def unschedule_workout(self, account: str, schedule_id: int) -> Any:
+        return self._method(account, "unschedule_workout")(schedule_id)
+
+    def scheduled_workouts(self, account: str, start: str, end: str) -> list[dict[str, Any]]:
+        out = self._method(account, "get_scheduled_workouts_by_period")(start, end) or []
+        return [s for s in out if isinstance(s, dict)]
+
+    def calendar_events(self, account: str, start: str, end: str) -> list[dict[str, Any]]:
+        out = self._method(account, "get_calendar_events")(start, end) or []
+        return [e for e in out if isinstance(e, dict)]
+
+    def create_calendar_event(self, account: str, event: dict[str, Any]) -> dict[str, Any]:
+        return self._method(account, "create_calendar_event")(event)
+
+    def update_calendar_event(self, account: str, event_id: int, event: dict[str, Any]) -> Any:
+        return self._method(account, "update_calendar_event")(event_id, event)
+
+    def delete_calendar_event(self, account: str, event_id: int) -> Any:
+        return self._method(account, "delete_calendar_event")(event_id)

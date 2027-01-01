@@ -405,3 +405,131 @@ async def replace_activity(activity_id: int, request: Request, account: str = De
         except OSError:
             pass
 
+
+# ---------------------------------------------------------------- Workouts & Kalender (Plan-Sync)
+DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def _python_call(fn):
+    """Aufruf im python-Backend mit einheitlicher Fehlerabbildung."""
+    try:
+        return fn()
+    except NotLoggedIn as e:
+        raise HTTPException(400, str(e)) from e
+    except HTTPException:
+        raise
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, f"Garmin-Abfrage über python-garminconnect fehlgeschlagen: {e}") from e
+
+
+def _check_date(value: str | None, name: str) -> str:
+    if not DATE_RE.fullmatch(value or ""):
+        raise HTTPException(400, f"{name} als YYYY-MM-DD angeben.")
+    return value  # type: ignore[return-value]
+
+
+def _check_range(start: str | None, end: str | None) -> tuple[str, str]:
+    s, e = _check_date(start, "startDate"), _check_date(end, "endDate")
+    if s > e:
+        raise HTTPException(400, "startDate muss vor endDate liegen.")
+    return s, e
+
+
+def _workout_body(payload: dict) -> dict:
+    if not isinstance(payload, dict) or not payload.get("workoutName") or not payload.get("workoutSegments"):
+        raise HTTPException(400, "workoutName und workoutSegments im Workout-JSON angeben.")
+    return payload
+
+
+@app.get("/v1/accounts/{account}/workouts", dependencies=[Depends(require_token)])
+def list_workouts(account: str = Depends(account_dep), start: int = Query(0, ge=0),
+                  limit: int = Query(100, ge=1, le=500), name_prefix: str | None = None) -> list[dict]:
+    """Workout-Bibliothek lesen (nur python-garminconnect). Optional nach Namensanfang filtern."""
+    items = _python_call(lambda: pythonlib.list_workouts(account, start, limit))
+    if name_prefix:
+        items = [w for w in items if str(w.get("workoutName") or "").startswith(name_prefix)]
+    return items
+
+
+@app.post("/v1/accounts/{account}/workouts", dependencies=[Depends(require_token)])
+def create_workout(payload: dict = Body(...), account: str = Depends(account_dep)) -> dict[str, Any]:
+    """Strukturiertes Workout anlegen. Body = Garmin-Workout-JSON (workoutName, sportType, workoutSegments …)."""
+    body = _workout_body(payload)
+    return _python_call(lambda: pythonlib.upload_workout(account, body))
+
+
+@app.get("/v1/accounts/{account}/workouts/{workout_id}", dependencies=[Depends(require_token)])
+def get_workout(workout_id: int, account: str = Depends(account_dep)) -> dict[str, Any]:
+    return _python_call(lambda: pythonlib.get_workout(account, workout_id))
+
+
+@app.put("/v1/accounts/{account}/workouts/{workout_id}", dependencies=[Depends(require_token)])
+def update_workout(workout_id: int, payload: dict = Body(...), account: str = Depends(account_dep)) -> Any:
+    """Workout in place ersetzen (ID bleibt, bestehende Termine bleiben gültig)."""
+    body = _workout_body(payload)
+    return _python_call(lambda: pythonlib.update_workout(account, workout_id, body))
+
+
+@app.delete("/v1/accounts/{account}/workouts/{workout_id}", dependencies=[Depends(require_token)])
+def delete_workout(workout_id: int, account: str = Depends(account_dep)) -> dict[str, Any]:
+    _python_call(lambda: pythonlib.delete_workout(account, workout_id))
+    return {"ok": True, "deleted": workout_id}
+
+
+@app.post("/v1/accounts/{account}/workouts/{workout_id}/schedule", dependencies=[Depends(require_token)])
+def schedule_workout(workout_id: int, payload: dict = Body(...), account: str = Depends(account_dep)) -> dict[str, Any]:
+    """Workout auf einen Tag im Garmin-Kalender legen. Body: {"date": "YYYY-MM-DD"}."""
+    date = _check_date(payload.get("date"), "date")
+    return _python_call(lambda: pythonlib.schedule_workout(account, workout_id, date))
+
+
+@app.get("/v1/accounts/{account}/scheduled-workouts", dependencies=[Depends(require_token)])
+def list_scheduled_workouts(account: str = Depends(account_dep), startDate: str | None = None,
+                            endDate: str | None = None) -> list[dict]:
+    """Geplante Workouts zwischen zwei Tagen (inkl. adaptiver Pläne)."""
+    start, end = _check_range(startDate, endDate)
+    return _python_call(lambda: pythonlib.scheduled_workouts(account, start, end))
+
+
+@app.delete("/v1/accounts/{account}/scheduled-workouts/{schedule_id}", dependencies=[Depends(require_token)])
+def unschedule_workout(schedule_id: int, account: str = Depends(account_dep)) -> dict[str, Any]:
+    """Termin aus dem Kalender nehmen (Workout-Vorlage bleibt)."""
+    _python_call(lambda: pythonlib.unschedule_workout(account, schedule_id))
+    return {"ok": True, "unscheduled": schedule_id}
+
+
+@app.get("/v1/accounts/{account}/calendar-events", dependencies=[Depends(require_token)])
+def list_calendar_events(account: str = Depends(account_dep), startDate: str | None = None,
+                         endDate: str | None = None) -> list[dict]:
+    """Renn-/Ziel-Events im Garmin-Kalender lesen."""
+    start, end = _check_range(startDate, endDate)
+    return _python_call(lambda: pythonlib.calendar_events(account, start, end))
+
+
+@app.post("/v1/accounts/{account}/calendar-events", dependencies=[Depends(require_token)])
+def create_calendar_event(payload: dict = Body(...), account: str = Depends(account_dep)) -> dict[str, Any]:
+    """Renn-/Ziel-Event anlegen. Body = vollständiges Event-Objekt (eventName, date, eventType, race, eventPrivacy …).
+
+    Garmin nimmt nur Daten bis ein Jahr in der Zukunft an (sonst 400) und akzeptiert als eventType
+    z. B. running, cycling, swimming, multi_sport (nicht 'triathlon').
+    """
+    if not isinstance(payload, dict) or not payload.get("eventName") or not payload.get("eventType"):
+        raise HTTPException(400, "eventName und eventType im Event-JSON angeben.")
+    _check_date(payload.get("date"), "date")
+    return _python_call(lambda: pythonlib.create_calendar_event(account, payload))
+
+
+@app.put("/v1/accounts/{account}/calendar-events/{event_id}", dependencies=[Depends(require_token)])
+def update_calendar_event(event_id: int, payload: dict = Body(...), account: str = Depends(account_dep)) -> Any:
+    if not isinstance(payload, dict) or not payload:
+        raise HTTPException(400, "Event-JSON angeben.")
+    return _python_call(lambda: pythonlib.update_calendar_event(account, event_id, payload))
+
+
+@app.delete("/v1/accounts/{account}/calendar-events/{event_id}", dependencies=[Depends(require_token)])
+def delete_calendar_event(event_id: int, account: str = Depends(account_dep)) -> dict[str, Any]:
+    _python_call(lambda: pythonlib.delete_calendar_event(account, event_id))
+    return {"ok": True, "deleted": event_id}
+

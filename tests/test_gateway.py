@@ -371,3 +371,75 @@ def test_replace_activity_fehler(client, monkeypatch):
         "detailedImportResult": {"failures": [{"messages": [{"content": "bad fit"}]}]}})
     r = client.post("/v1/accounts/rep4/activities/5/replace", headers=AUTH, content=b"abc")
     assert r.status_code == 502 and "bad fit" in r.json()["detail"] and "gelöscht" in r.json()["detail"]
+
+# ---------------------------------------------------------------- Workouts & Kalender (Plan-Sync)
+def test_workouts_lesen_und_namensfilter(client, monkeypatch):
+    main.store.ensure("wo1")
+    monkeypatch.setattr(main.pythonlib, "list_workouts", lambda account, start, limit: [
+        {"workoutId": 1, "workoutName": "OpenAthlete Lauf"},
+        {"workoutId": 2, "workoutName": "Garmin eigenes"},
+    ])
+    r = client.get("/v1/accounts/wo1/workouts?name_prefix=OpenAthlete", headers=AUTH)
+    assert r.status_code == 200
+    assert r.json() == [{"workoutId": 1, "workoutName": "OpenAthlete Lauf"}]
+
+
+def test_workout_anlegen_braucht_name_und_segmente(client, monkeypatch):
+    main.store.ensure("wo2")
+    seen = {}
+    monkeypatch.setattr(main.pythonlib, "upload_workout", lambda account, body: seen.setdefault("body", body))
+    body = {"workoutName": "Test", "workoutSegments": [{"segmentOrder": 1}]}
+    r = client.post("/v1/accounts/wo2/workouts", headers=AUTH, json=body)
+    assert r.status_code == 200 and seen["body"] == body
+    assert client.post("/v1/accounts/wo2/workouts", headers=AUTH, json={"workoutName": "x"}).status_code == 400
+
+
+def test_workout_aendern_loeschen_und_planen(client, monkeypatch):
+    main.store.ensure("wo3")
+    seen = []
+    monkeypatch.setattr(main.pythonlib, "update_workout", lambda account, wid, body: seen.append(("put", wid, body.get("workoutName"))))
+    monkeypatch.setattr(main.pythonlib, "delete_workout", lambda account, wid: seen.append(("del", wid)))
+    monkeypatch.setattr(main.pythonlib, "schedule_workout", lambda account, wid, date: seen.append(("sched", wid, date)))
+    monkeypatch.setattr(main.pythonlib, "unschedule_workout", lambda account, sid: seen.append(("unsched", sid)))
+    body = {"workoutName": "Neu", "workoutSegments": [{"segmentOrder": 1}]}
+    assert client.put("/v1/accounts/wo3/workouts/55", headers=AUTH, json=body).status_code == 200
+    assert client.delete("/v1/accounts/wo3/workouts/55", headers=AUTH).json() == {"ok": True, "deleted": 55}
+    assert client.post("/v1/accounts/wo3/workouts/55/schedule", headers=AUTH, json={"date": "2027-01-05"}).status_code == 200
+    assert client.post("/v1/accounts/wo3/workouts/55/schedule", headers=AUTH, json={"date": "05.01.2027"}).status_code == 400
+    assert client.delete("/v1/accounts/wo3/scheduled-workouts/9001", headers=AUTH).json() == {"ok": True, "unscheduled": 9001}
+    assert seen == [("put", 55, "Neu"), ("del", 55), ("sched", 55, "2027-01-05"), ("unsched", 9001)]
+
+
+def test_geplante_workouts_und_events_datumspruefung(client, monkeypatch):
+    main.store.ensure("wo4")
+    monkeypatch.setattr(main.pythonlib, "scheduled_workouts", lambda account, s, e: [{"calendarDate": s, "workoutScheduleId": 1}])
+    monkeypatch.setattr(main.pythonlib, "calendar_events", lambda account, s, e: [{"id": 7, "eventName": "Rennen"}])
+    r = client.get("/v1/accounts/wo4/scheduled-workouts?startDate=2027-01-01&endDate=2027-01-14", headers=AUTH)
+    assert r.status_code == 200 and r.json()[0]["workoutScheduleId"] == 1
+    r = client.get("/v1/accounts/wo4/calendar-events?startDate=2027-07-01&endDate=2027-07-31", headers=AUTH)
+    assert r.status_code == 200 and r.json()[0]["eventName"] == "Rennen"
+    assert client.get("/v1/accounts/wo4/calendar-events?startDate=2027-07-31&endDate=2027-07-01", headers=AUTH).status_code == 400
+
+
+def test_event_anlegen_aendern_loeschen(client, monkeypatch):
+    main.store.ensure("wo5")
+    seen = []
+    monkeypatch.setattr(main.pythonlib, "create_calendar_event", lambda account, ev: seen.append(("post", ev.get("eventName"))))
+    monkeypatch.setattr(main.pythonlib, "update_calendar_event", lambda account, eid, ev: seen.append(("put", eid)))
+    monkeypatch.setattr(main.pythonlib, "delete_calendar_event", lambda account, eid: seen.append(("del", eid)))
+    ev = {"eventName": "Mostiman", "eventType": "multi_sport", "date": "2027-07-10"}
+    assert client.post("/v1/accounts/wo5/calendar-events", headers=AUTH, json=ev).status_code == 200
+    assert client.post("/v1/accounts/wo5/calendar-events", headers=AUTH, json={"eventName": "x"}).status_code == 400
+    assert client.put("/v1/accounts/wo5/calendar-events/12", headers=AUTH, json=ev).status_code == 200
+    assert client.delete("/v1/accounts/wo5/calendar-events/12", headers=AUTH).json() == {"ok": True, "deleted": 12}
+    assert seen == [("post", "Mostiman"), ("put", 12), ("del", 12)]
+
+
+def test_workouts_nicht_angemeldet(client, monkeypatch):
+    main.store.ensure("wo6")
+
+    def not_logged(account, start, limit):
+        raise main.NotLoggedIn("Nicht bei Garmin angemeldet.")
+
+    monkeypatch.setattr(main.pythonlib, "list_workouts", not_logged)
+    assert client.get("/v1/accounts/wo6/workouts", headers=AUTH).status_code == 400

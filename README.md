@@ -89,6 +89,18 @@ zusätzlich `X-Garmin-Fallback: personal`.
 | POST | `/v1/accounts/{konto}/weights` | Körperdaten hochladen: `{"timestamp", "weight", "muscle_mass", …}` (python) |
 | PATCH | `/v1/accounts/{konto}/activities/{id}` | Aktivität ändern: `{"name", "description", "type_key"}` (python) |
 | POST | `/v1/accounts/{konto}/activities/{id}/replace` | Aktivität ersetzen: alte löschen + Datei aus dem Body hochladen (`?mode=import` Standard ohne Weitergabe an Dritte, `?mode=upload` wie Garmin-Web-Import) → `{ok, deleted, mode, newActivityId, status}` |
+| GET | `/v1/accounts/{konto}/workouts` | Workout-Bibliothek lesen; `start`, `limit`, `name_prefix` (Filter auf Namensanfang) |
+| POST | `/v1/accounts/{konto}/workouts` | Strukturiertes Workout anlegen (Body = Garmin-Workout-JSON mit `workoutName`, `workoutSegments` …) |
+| GET | `/v1/accounts/{konto}/workouts/{id}` | Ein Workout lesen |
+| PUT | `/v1/accounts/{konto}/workouts/{id}` | Workout in place ersetzen (ID und Termine bleiben gültig) |
+| DELETE | `/v1/accounts/{konto}/workouts/{id}` | Workout löschen |
+| POST | `/v1/accounts/{konto}/workouts/{id}/schedule` | Auf einen Tag legen: `{"date": "YYYY-MM-DD"}` |
+| GET | `/v1/accounts/{konto}/scheduled-workouts?startDate=…&endDate=…` | Geplante Workouts im Zeitraum |
+| DELETE | `/v1/accounts/{konto}/scheduled-workouts/{scheduleId}` | Termin aus dem Kalender nehmen (Vorlage bleibt) |
+| GET | `/v1/accounts/{konto}/calendar-events?startDate=…&endDate=…` | Renn-/Ziel-Events lesen |
+| POST | `/v1/accounts/{konto}/calendar-events` | Event anlegen (Body = vollständiges Event-JSON mit `eventName`, `eventType`, `date`, `race`, `eventPrivacy` …) |
+| PUT | `/v1/accounts/{konto}/calendar-events/{id}` | Event ändern |
+| DELETE | `/v1/accounts/{konto}/calendar-events/{id}` | Event löschen |
 
 Hinweise:
 
@@ -96,6 +108,8 @@ Hinweise:
   `excludeChildren` wertet nur der python-Fallback aus; die Personal API liefert die neuesten zuerst.
 - `PATCH .../activities/{id}` setzt nur die angegebenen Felder; die Antwort nennt sie unter `"changed"`.
 - `POST .../activities/{id}/replace` nimmt die Datei roh im Body (`curl -X POST -H "Authorization: Bearer …" --data-binary @repariert.fit "…/replace?mode=import"`). `import` = Import ohne Weitergabe an Dritte (wie der Import der Garmin-Connect-App), `upload` = wie der Web-Import. Ist die alte Aktivität gelöscht und der Upload scheitert, sagt die Fehlermeldung (502) das ausdrücklich.
+- Workouts und Kalender-Events laufen immer über python-garminconnect (kein Personal-API-Weg). Verschachtelte Wiederholungen, Pace-/Watt-/Trittfrequenz-Ziele als Bereich und sekundäre Ziele nimmt Garmin direkt im Workout-JSON an; `childStepId` vergibt Garmin selbst. Für Workouts gelten Garmins Grenzen (z. B. rund 50 Schritte, Distanz-/Zeitbedingungen); abgelehnte Workouts kommen als 502 mit Garmins Meldung zurück.
+- Kalender-Events: Garmin akzeptiert nur Daten **bis ein Jahr in der Zukunft** (sonst 400 „Event date must be less than a year in the future"). Als `eventType` funktionieren z. B. `running`, `cycling`, `swimming`, `multi_sport` – `triathlon` lehnt Garmin mit 500 ab. Ein Event braucht ein vollständiges Objekt (z. B. mit `eventPrivacy`), ein Minimal-JSON reicht nicht.
 - Fehler kommen als `{"detail": "…"}` mit passendem HTTP-Status (400 Eingabe/Login, 401 Key abgelehnt, 429 Garmin bremst,
   502 Garmin-Fehler, 503 Backend nicht konfiguriert).
 
