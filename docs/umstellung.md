@@ -106,7 +106,7 @@ docker compose up -d
 docker compose pull editor && docker compose up -d editor
 ```
 
-Der Editor läuft mit `ghcr.io/schwaxi/openathlete-bulk-editor:latest` (Version 1.5.0). Unter
+Der Editor läuft mit `ghcr.io/schwaxi/openathlete-side-tools:latest` (früher `openathlete-bulk-editor`, ab 1.7.0 umbenannt; die UI heißt „OpenAthlete Side Tools“). Unter
 `http://<unraid-ip>:8096` → *Garmin-Import → Namen aus Garmin übernehmen* muss der Key als
 „im Gateway gespeichert (…)“ erscheinen; falls nicht, dort eintragen. OpenAthletes eigene
 Garmin-Integration (`GARMIN_PERSONAL_API_ENABLED`, `GARMIN_CLIENT_ID` …) bleibt unverändert.

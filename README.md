@@ -41,7 +41,7 @@ garmin-gateway ─────┤
 3. Starten (`docker compose up -d` bzw. Docker Compose Manager). Daten liegen unter `/mnt/user/appdata/garmin-gateway` (`/data`).
 4. Optional: Konten im Gateway anmelden – über die Oberfläche des Renamers/Editors oder direkt per API (siehe unten).
 
-Die Clients (garmin-renamer, tanita, openathlete-bulk-editor) müssen im selben Docker-Netz `garmin-net` hängen und
+Die Clients (garmin-renamer, tanita, openathlete-side-tools) müssen im selben Docker-Netz `garmin-net` hängen und
 bekommen `GARMIN_GATEWAY_URL=http://garmin-gateway:8080`, `GARMIN_GATEWAY_TOKEN=<GATEWAY_TOKEN>` und
 `GARMIN_ACCOUNT=default`. Eine Schritt-für-Schritt-Anleitung für die Umstellung bestehender Installationen
 (inkl. Übernahme der Garmin-Anmeldung und des Personal-API-Keys) steht in [docs/umstellung.md](docs/umstellung.md).
@@ -155,8 +155,8 @@ veröffentlicht.
 - Mitnutzer aus eigenen Projekten:
   [`garmin-renamer`](https://github.com/schwaxi/garmin-renamer),
   [`tanita`](https://github.com/schwaxi/tanita),
-  [`openathlete-bulk-editor`](https://github.com/schwaxi/openathlete-bulk-editor) (für
-  [OpenAthlete](https://github.com/openathleteorg/openathlete))
+  [`openathlete-side-tools`](https://github.com/schwaxi/openathlete-side-tools) (Masseneditor, Garmin-Import und
+  Plan-Sync für [OpenAthlete](https://github.com/openathleteorg/openathlete))
 - Garmin, Garmin Connect und weitere genannte Marken sind Marken von Garmin Ltd. oder ihren Tochtergesellschaften.
 
 ## Lizenz
