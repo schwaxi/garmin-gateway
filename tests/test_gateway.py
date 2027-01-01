@@ -397,9 +397,9 @@ def test_workout_anlegen_braucht_name_und_segmente(client, monkeypatch):
 def test_workout_aendern_loeschen_und_planen(client, monkeypatch):
     main.store.ensure("wo3")
     seen = []
-    monkeypatch.setattr(main.pythonlib, "update_workout", lambda account, wid, body: seen.append(("put", wid, body.get("workoutName"))))
+    monkeypatch.setattr(main.pythonlib, "update_workout", lambda account, wid, body: seen.append(("put", wid, body.get("workoutName")) ))
     monkeypatch.setattr(main.pythonlib, "delete_workout", lambda account, wid: seen.append(("del", wid)))
-    monkeypatch.setattr(main.pythonlib, "schedule_workout", lambda account, wid, date: seen.append(("sched", wid, date)))
+    monkeypatch.setattr(main.pythonlib, "schedule_workout", lambda account, wid, date: (seen.append(("sched", wid, date)), {"workoutScheduleId": 9001})[1])
     monkeypatch.setattr(main.pythonlib, "unschedule_workout", lambda account, sid: seen.append(("unsched", sid)))
     body = {"workoutName": "Neu", "workoutSegments": [{"segmentOrder": 1}]}
     assert client.put("/v1/accounts/wo3/workouts/55", headers=AUTH, json=body).status_code == 200
@@ -424,11 +424,12 @@ def test_geplante_workouts_und_events_datumspruefung(client, monkeypatch):
 def test_event_anlegen_aendern_loeschen(client, monkeypatch):
     main.store.ensure("wo5")
     seen = []
-    monkeypatch.setattr(main.pythonlib, "create_calendar_event", lambda account, ev: seen.append(("post", ev.get("eventName"))))
+    monkeypatch.setattr(main.pythonlib, "create_calendar_event", lambda account, ev: (seen.append(("post", ev.get("eventName"))), {"id": 12})[1])
     monkeypatch.setattr(main.pythonlib, "update_calendar_event", lambda account, eid, ev: seen.append(("put", eid)))
     monkeypatch.setattr(main.pythonlib, "delete_calendar_event", lambda account, eid: seen.append(("del", eid)))
     ev = {"eventName": "Mostiman", "eventType": "multi_sport", "date": "2027-07-10"}
-    assert client.post("/v1/accounts/wo5/calendar-events", headers=AUTH, json=ev).status_code == 200
+    r = client.post("/v1/accounts/wo5/calendar-events", headers=AUTH, json=ev)
+    assert r.status_code == 200 and r.json()["id"] == 12
     assert client.post("/v1/accounts/wo5/calendar-events", headers=AUTH, json={"eventName": "x"}).status_code == 400
     assert client.put("/v1/accounts/wo5/calendar-events/12", headers=AUTH, json=ev).status_code == 200
     assert client.delete("/v1/accounts/wo5/calendar-events/12", headers=AUTH).json() == {"ok": True, "deleted": 12}
