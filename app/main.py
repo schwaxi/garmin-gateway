@@ -12,6 +12,7 @@ import re
 import secrets
 import tempfile
 import threading
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -105,14 +106,7 @@ def _read(account: str, response: Response, via_personal, via_python):
                 raise _personal_exc(e) from e
             log.warning("Personal API für %s fehlgeschlagen, nutze python-garminconnect: %s", account, e)
             response.headers["X-Garmin-Fallback"] = "personal"
-    try:
-        data = via_python()
-    except NotLoggedIn as e:
-        raise HTTPException(400, str(e)) from e
-    except HTTPException:
-        raise
-    except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, f"Garmin-Abfrage über python-garminconnect fehlgeschlagen: {e}") from e
+    data = _python_call(via_python)
     response.headers["X-Garmin-Backend"] = "python"
     return data
 
@@ -410,18 +404,50 @@ async def replace_activity(activity_id: int, request: Request, account: str = De
 DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
+# Typische Anzeichen dafür, dass Garmin die Verbindung nur kurz abgebrochen hat
+# (z. B. "('Connection aborted.', RemoteDisconnected('Remote end closed connection without response'))")
+_TRANSIENT_HINTS = (
+    "RemoteDisconnected",
+    "Connection aborted",
+    "ConnectionError",
+    "ConnectionResetError",
+    "ProtocolError",
+    "BadStatusLine",
+    "IncompleteRead",
+    "Timeout",
+    "timed out",
+)
+_PYTHON_CALL_ATTEMPTS = 3
+_PYTHON_CALL_DELAY = 1.0  # Sekunden, wächst je Versuch (1 s, 2 s)
+
+
+def _is_transient(exc: BaseException) -> bool:
+    text = f"{type(exc).__name__}: {exc}"
+    return any(hint in text for hint in _TRANSIENT_HINTS)
+
+
 def _python_call(fn):
-    """Aufruf im python-Backend mit einheitlicher Fehlerabbildung."""
-    try:
-        return fn()
-    except NotLoggedIn as e:
-        raise HTTPException(400, str(e)) from e
-    except HTTPException:
-        raise
-    except ValueError as e:
-        raise HTTPException(400, str(e)) from e
-    except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, f"Garmin-Abfrage über python-garminconnect fehlgeschlagen: {e}") from e
+    """Aufruf im python-Backend mit einheitlicher Fehlerabbildung.
+
+    Kurz abgebrochene Garmin-Verbindungen (RemoteDisconnected & Co.) werden bis zu
+    dreimal wiederholt, bevor ein 502 gemeldet wird.
+    """
+    for attempt in range(1, _PYTHON_CALL_ATTEMPTS + 1):
+        try:
+            return fn()
+        except NotLoggedIn as e:
+            raise HTTPException(400, str(e)) from e
+        except HTTPException:
+            raise
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        except Exception as e:  # noqa: BLE001
+            if attempt < _PYTHON_CALL_ATTEMPTS and _is_transient(e):
+                log.warning("Garmin-Verbindung abgebrochen (Versuch %d/%d): %s – neuer Versuch",
+                            attempt, _PYTHON_CALL_ATTEMPTS, e)
+                time.sleep(_PYTHON_CALL_DELAY * attempt)
+                continue
+            raise HTTPException(502, f"Garmin-Abfrage über python-garminconnect fehlgeschlagen: {e}") from e
 
 
 def _check_date(value: str | None, name: str) -> str:

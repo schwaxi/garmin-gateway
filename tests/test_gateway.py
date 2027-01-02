@@ -444,3 +444,47 @@ def test_workouts_nicht_angemeldet(client, monkeypatch):
 
     monkeypatch.setattr(main.pythonlib, "list_workouts", not_logged)
     assert client.get("/v1/accounts/wo6/workouts", headers=AUTH).status_code == 400
+
+
+def test_abgebrochene_garmin_verbindung_wird_wiederholt(client, monkeypatch):
+    main.store.ensure("wo7")
+    calls = []
+
+    def flaky(account, body):
+        calls.append(body)
+        if len(calls) == 1:
+            raise ConnectionError("('Connection aborted.', RemoteDisconnected('Remote end closed connection without response'))")
+        return {"workoutId": 77, "workoutName": body["workoutName"]}
+
+    monkeypatch.setattr(main.pythonlib, "upload_workout", flaky)
+    monkeypatch.setattr(main.time, "sleep", lambda _s: None)
+    body = {"workoutName": "Test", "workoutSegments": [{"segmentOrder": 1}]}
+    r = client.post("/v1/accounts/wo7/workouts", headers=AUTH, json=body)
+    assert r.status_code == 200 and r.json()["workoutId"] == 77
+    assert len(calls) == 2
+
+
+def test_dauerhafter_garmin_fehler_ergibt_502(client, monkeypatch):
+    main.store.ensure("wo8")
+
+    def broken(account, body):
+        raise ConnectionError("('Connection aborted.', RemoteDisconnected('Remote end closed connection without response'))")
+
+    monkeypatch.setattr(main.pythonlib, "upload_workout", broken)
+    monkeypatch.setattr(main.time, "sleep", lambda _s: None)
+    body = {"workoutName": "Test", "workoutSegments": [{"segmentOrder": 1}]}
+    r = client.post("/v1/accounts/wo8/workouts", headers=AUTH, json=body)
+    assert r.status_code == 502 and "python-garminconnect" in r.json()["detail"]
+
+
+def test_nicht_transienter_fehler_ohne_wiederholung(client, monkeypatch):
+    main.store.ensure("wo9")
+    calls = []
+
+    def denied(account, start, limit):
+        calls.append(1)
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(main.pythonlib, "list_workouts", denied)
+    assert client.get("/v1/accounts/wo9/workouts", headers=AUTH).status_code == 502
+    assert len(calls) == 1
